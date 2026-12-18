@@ -79,15 +79,17 @@ def _simplify_open(points: list[Point], epsilon: float) -> list[Point]:
 
 
 def _silhouette_stroke(context: Context, width: float) -> list[Stroke]:
-    """Guarantee a clean outer contour per detected object, even where XDoG has gaps.
+    """Guarantee clean open outer contour strokes per detected object.
 
     For places the mask is the whole frame, so a silhouette would just be the
-    image border - skip it there.
+    image border - skip it there. Splits each closed contour into two open
+    strokes (top-to-bottom left & right) so line art uses open strokes only.
     """
     if context.mask is None or context.subject_type == "place":
         return []
     object_masks: list[np.ndarray] = context.meta.get("object_masks") or [context.mask]
     strokes: list[Stroke] = []
+    sil_factor = 1.45 if context.style == "ink" else 1.05
     for obj_mask in object_masks[:12]:
         if obj_mask is None or not obj_mask.any():
             continue
@@ -98,39 +100,162 @@ def _silhouette_stroke(context: Context, width: float) -> list[Stroke]:
         largest = max(contours, key=cv2.contourArea)
         perimeter = cv2.arcLength(largest, True)
         points = simplify_points(largest, 0.004 * perimeter)
-        if len(points) < 3:
+        if len(points) < 4:
             continue
         points = chaikin(points, iterations=1, closed=True)
-        sil_factor = 1.45 if context.style == "ink" else 1.05
-        strokes.append(
-            Stroke(id="", points=points, width=width * sil_factor, closed=True, smooth=True, group="lineart")
-        )
+        # Split at topmost and bottommost points into two open strokes
+        top_i = min(range(len(points)), key=lambda i: points[i][1])
+        rotated = points[top_i:] + points[:top_i]
+        bot_i = max(range(len(rotated)), key=lambda i: rotated[i][1])
+        if 1 <= bot_i < len(rotated) - 1:
+            part_a = rotated[: bot_i + 1]
+            part_b = [rotated[0]] + list(reversed(rotated[bot_i:]))
+            for part in (part_a, part_b):
+                if len(part) >= 2:
+                    strokes.append(
+                        Stroke(id="", points=part, width=width * sil_factor, closed=False, smooth=True, group="lineart")
+                    )
+        else:
+            strokes.append(
+                Stroke(id="", points=rotated, width=width * sil_factor, closed=False, smooth=True, group="lineart")
+            )
     return strokes
 
 
+def _merge_collinear_strokes(
+    paths: list[list[Point]],
+    *,
+    max_gap: float = 14.0,
+    max_angle_deg: float = 32.0,
+) -> list[list[Point]]:
+    """Join fragmented skeleton paths whose endpoints are close and aligned."""
+    if len(paths) <= 1:
+        return paths
+    cos_thresh = math.cos(math.radians(max_angle_deg))
+    remaining = [list(p) for p in paths if len(p) >= 2]
+    merged: list[list[Point]] = []
+
+    def end_dir(pts: list[Point], at_start: bool) -> Point:
+        a, b = (pts[1], pts[0]) if at_start else (pts[-2], pts[-1])
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = math.hypot(dx, dy) or 1.0
+        return (dx / n, dy / n)
+
+    while remaining:
+        cur = remaining.pop(0)
+        changed = True
+        while changed and remaining:
+            changed = False
+            c_dir_end = end_dir(cur, at_start=False)
+            c_dir_start = end_dir(cur, at_start=True)
+            best_idx = -1
+            best_mode = ""  # "ee", "es", "se", "ss"
+            best_dist = max_gap
+
+            for i, cand in enumerate(remaining):
+                for mode, p_cur, p_cand, d_cur, d_cand in (
+                    ("es", cur[-1], cand[0], c_dir_end, end_dir(cand, at_start=True)),
+                    ("ee", cur[-1], cand[-1], c_dir_end, end_dir(cand, at_start=False)),
+                    ("se", cur[0], cand[-1], c_dir_start, end_dir(cand, at_start=False)),
+                    ("ss", cur[0], cand[0], c_dir_start, end_dir(cand, at_start=True)),
+                ):
+                    dist = math.hypot(p_cand[0] - p_cur[0], p_cand[1] - p_cur[1])
+                    if dist > best_dist:
+                        continue
+                    # Dot product of outward cur tangent and inward cand tangent
+                    dot = -(d_cur[0] * d_cand[0] + d_cur[1] * d_cand[1])
+                    if dot >= cos_thresh:
+                        best_dist = dist
+                        best_idx = i
+                        best_mode = mode
+
+            if best_idx >= 0:
+                cand = remaining.pop(best_idx)
+                if best_mode == "es":
+                    cur = cur + cand
+                elif best_mode == "ee":
+                    cur = cur + list(reversed(cand))
+                elif best_mode == "se":
+                    cur = cand + cur
+                else:
+                    cur = list(reversed(cand)) + cur
+                changed = True
+        merged.append(cur)
+    return merged
+
+
 def _skeleton_strokes(ink: np.ndarray, context: Context, width: float, max_strokes: int) -> list[Stroke]:
-    """Trace 1-px skeletons into clean open polylines instead of double-walled loops."""
+    """Trace 1-px skeletons into clean, bridged open polylines."""
     skel = skeletonize(ink > 0)
     diagonal = float(np.hypot(context.width, context.height))
-    min_length = max(12.0, diagonal * 0.012)
-    raw_paths = trace_skeleton(skel, min_length=min_length, max_paths=max_strokes * 2)
+    is_place = context.subject_type == "place"
+    min_raw = max(10.0, diagonal * (0.018 if is_place else 0.010))
+    raw_paths = trace_skeleton(skel, min_length=min_raw, max_paths=max_strokes * 3)
     if not raw_paths:
         return []
 
+    bridged = _merge_collinear_strokes(raw_paths, max_gap=16.0 if is_place else 13.0)
+    min_length = max(24.0, diagonal * 0.024) if is_place else max(14.0, diagonal * 0.013)
+
     scored: list[tuple[float, list[Point]]] = []
-    for path in raw_paths:
+    for path in bridged:
         length = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in zip(path, path[1:]))
         if length < min_length:
             continue
-        simplified = _simplify_open(path, max(1.0, min(2.6, length * 0.015)))
+        eps = max(1.2, min(3.2, length * 0.015))
+        simplified = _simplify_open(path, eps)
         if len(simplified) >= 2:
             scored.append((length, simplified))
 
     scored.sort(key=lambda item: item[0], reverse=True)
     return [
-        Stroke(id="", points=pts, width=width * 0.85, closed=False, smooth=False, group="lineart")
-        for _, pts in scored[:max_strokes]
+        Stroke(
+            id="",
+            points=pts,
+            width=width * (0.90 if length > diagonal * 0.12 else 0.78),
+            closed=False,
+            smooth=len(pts) >= 3,
+            group="lineart",
+        )
+        for length, pts in scored[:max_strokes]
     ]
+
+
+def _perspective_line_strokes(context: Context, width: float) -> list[Stroke]:
+    """Extract VP-snapped architectural straight lines for place scenes."""
+    if context.subject_type != "place":
+        return []
+    from ..perspective import detect_perspective
+
+    persp = context.meta.get("_perspective")
+    if persp is None:
+        persp = detect_perspective(context, context.height * 0.5)
+    if persp.kind == "organic" or not persp.segments:
+        return []
+
+    strokes: list[Stroke] = []
+    vps = persp.vanishing_points
+    snap_rad = math.radians(4.0)
+    for a, b in persp.segments[:36]:
+        p1, p2 = a, b
+        # Snap endpoint direction to nearest VP when angle error is small
+        if vps:
+            mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+            seg_len = math.hypot(b[0] - a[0], b[1] - a[1])
+            seg_ang = math.atan2(b[1] - a[1], b[0] - a[0])
+            for vp in vps:
+                vp_ang = math.atan2(vp[1] - my, vp[0] - mx)
+                diff = (seg_ang - vp_ang + math.pi / 2) % math.pi - math.pi / 2
+                if abs(diff) <= snap_rad:
+                    ux, uy = math.cos(vp_ang), math.sin(vp_ang)
+                    if (b[0] - a[0]) * ux + (b[1] - a[1]) * uy < 0:
+                        ux, uy = -ux, -uy
+                    half = seg_len / 2.0
+                    p1 = (mx - ux * half, my - uy * half)
+                    p2 = (mx + ux * half, my + uy * half)
+                    break
+        strokes.append(Stroke(id="", points=[p1, p2], width=width * 0.92, closed=False, smooth=False, group="lineart"))
+    return strokes
 
 
 def _face_organ_strokes(context: Context, width: float) -> list[Stroke]:
@@ -140,20 +265,24 @@ def _face_organ_strokes(context: Context, width: float) -> list[Stroke]:
     if mp_face is None:
         return []
     strokes: list[Stroke] = []
-    for pts, closed, factor in (
-        (mp_face.left_brow, False, 0.90),
-        (mp_face.right_brow, False, 0.90),
-        (mp_face.left_eye, True, 0.85),
-        (mp_face.right_eye, True, 0.85),
-        (mp_face.nose_bridge, False, 0.72),
-        (mp_face.nose_base, False, 0.80),
-        (mp_face.lips_outer, True, 0.85),
-        (mp_face.lips_part, False, 0.78),
+    for pts, factor in (
+        (mp_face.left_brow, 0.90),
+        (mp_face.right_brow, 0.90),
+        (mp_face.nose_bridge, 0.72),
+        (mp_face.nose_base, 0.80),
+        (mp_face.lips_part, 0.82),
     ):
         if len(pts) >= 2:
             strokes.append(
-                Stroke(id="", points=pts, width=width * factor, closed=closed, smooth=False, group="lineart")
+                Stroke(id="", points=pts, width=width * factor, closed=False, smooth=True, group="lineart")
             )
+    for eye_pts in (mp_face.left_eye, mp_face.right_eye):
+        if len(eye_pts) >= 8:
+            mid = len(eye_pts) // 2
+            upper = eye_pts[: mid + 1]
+            lower = eye_pts[mid:] + [eye_pts[0]]
+            strokes.append(Stroke(id="", points=upper, width=width * 0.88, closed=False, smooth=True, group="lineart"))
+            strokes.append(Stroke(id="", points=lower, width=width * 0.68, closed=False, smooth=True, group="lineart"))
     return strokes
 
 
@@ -161,16 +290,21 @@ def _vectorise(ink: np.ndarray, context: Context) -> list[Stroke]:
     width = estimate_line_width(context, context.style)
     silhouette = _silhouette_stroke(context, width)
     organs = _face_organ_strokes(context, width)
-    details = _skeleton_strokes(ink, context, width, max_strokes=max(60, 160 - len(silhouette) - len(organs))) if ink.any() else []
-    strokes = silhouette + organs + details
+    arch = _perspective_line_strokes(context, width)
+    cap = 75 if context.subject_type == "place" else 140
+    details = _skeleton_strokes(ink, context, width, max_strokes=max(30, cap - len(silhouette) - len(organs) - len(arch))) if ink.any() else []
+    strokes = silhouette + organs + arch + details
     return order_strokes(strokes)
 
 
 def build_lineart(context: Context) -> list[Stroke]:
     gray = to_gray(context.image)
-    # Bilateral filter suppresses high-frequency shirt stripes, skin pores, and fur
-    # noise while preserving strong structural boundaries.
-    gray = cv2.bilateralFilter(gray, 9, 45, 45)
+    # Stronger bilateral smoothing for landscapes so foliage/ripples don't turn
+    # into noisy squiggles; gentle smoothing for portraits/animals.
+    if context.subject_type == "place":
+        gray = cv2.bilateralFilter(gray, 11, 75, 75)
+    else:
+        gray = cv2.bilateralFilter(gray, 9, 45, 45)
     mask_bool = context.mask_bool()
     mask = (mask_bool.astype(np.uint8)) * 255
 

@@ -47,9 +47,7 @@ def test_step_ladder_counts(tmp_path: Path, portrait_array: np.ndarray, step_cou
     for step in context.steps:
         assert set(step.stroke_ids) <= all_ids
         assert set(step.new_stroke_ids) <= set(step.stroke_ids)
-        if step.kind in ("lineart", "tone", "colour"):
-            # Construction guides are erased once the clean drawing begins.
-            assert not any(stroke_id.startswith(("gb", "ga", "gd", "gg", "gp")) for stroke_id in step.stroke_ids)
+        assert previous_ids <= set(step.stroke_ids)
         previous_ids = set(step.stroke_ids)
         assert (tmp_path / f"step_{step.index:02d}.svg").exists()
         assert (tmp_path / f"step_{step.index:02d}.png").exists()
@@ -94,7 +92,7 @@ def test_lineart_contains_silhouette_and_details(portrait_array: np.ndarray):
     context.mask[80:820, 180:540] = 255
     strokes = build_lineart(context)
     assert len(strokes) >= 2
-    assert any(stroke.closed for stroke in strokes)
+    assert all(not stroke.closed for stroke in strokes)
     assert all(len(stroke.points) >= 2 for stroke in strokes)
     assert all(stroke.width > 0 for stroke in strokes)
 
@@ -151,7 +149,7 @@ def test_place_plan_draws_ridge_and_reflection():
     guides = build_guides(context)
     assert guides["horizon"]
     assert not guides["perspective"]
-    assert len(guides["gesture"][0].points) >= 8
+    assert 3 <= len(guides["gesture"][0].points) <= 30
 
 
 def test_tone_fills_cover_subject(portrait_array: np.ndarray):

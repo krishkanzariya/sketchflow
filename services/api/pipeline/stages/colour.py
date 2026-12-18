@@ -107,6 +107,8 @@ def build_colour(context: Context) -> tuple[list[Fill], list[str]]:
             max_fills=40,
             include_holes=False,
         )
+        for fill in region_fills:
+            fill.opacity = 0.42
         fills.extend(scale_fill(fill, upscale) for fill in region_fills)
 
     # Base fill in the dominant colour closes any cracks between simplified
@@ -119,6 +121,8 @@ def build_colour(context: Context) -> tuple[list[Fill], list[str]]:
         max_fills=1,
         include_holes=False,
     )
+    for fill in base:
+        fill.opacity = 0.35
     fills.extend(scale_fill(fill, upscale) for fill in base)
 
     fills.sort(key=fill_area, reverse=True)
