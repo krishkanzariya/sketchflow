@@ -16,6 +16,7 @@ import numpy as np
 Point = tuple[float, float]
 
 StepKind = Literal["reference", "construction", "lineart", "tone", "colour"]
+StrokeKind = Literal["guide", "primitive", "landmark", "line", "tone", "accent"]
 
 
 @dataclass
@@ -32,6 +33,14 @@ class Stroke:
     closed: bool = False
     smooth: bool = True
     group: str = ""
+    step: int = 1
+    kind: StrokeKind = "guide"
+    opacity: float = 1.0
+
+    def __post_init__(self) -> None:
+        self.points = [(float(p[0]), float(p[1])) for p in self.points]
+        self.width = float(self.width)
+        self.opacity = float(self.opacity)
 
     def length(self) -> float:
         total = 0.0
@@ -56,6 +65,12 @@ class Fill:
     # Tone washes are translucent so the line work stays readable underneath;
     # flat colour fills keep the default of full opacity.
     opacity: float = 1.0
+    step: int = 1
+
+    def __post_init__(self) -> None:
+        self.points = [(float(p[0]), float(p[1])) for p in self.points]
+        self.holes = [[(float(p[0]), float(p[1])) for p in hole] for hole in self.holes]
+        self.opacity = float(self.opacity)
 
 
 @dataclass

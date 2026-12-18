@@ -93,13 +93,48 @@ def build_svg(context: Context, step: Step, *, highlight: bool = True) -> str:
     ]
 
     if step.kind == "reference":
-        photo = context.meta.get("photo_data_uri")
+        photo = context.meta.get("photo_gray_data_uri") or context.meta.get("photo_data_uri")
         if photo:
             parts.append(
                 f'<image xlink:href="{photo}" x="0" y="0" width="{width}" height="{height}" '
-                f'preserveAspectRatio="xMidYMid slice"/>'
+                f'opacity="0.72" preserveAspectRatio="xMidYMid slice"/>'
             )
         parts.append(_grid(width, height))
+        # Subject bounding box
+        bx0, by0, bx1, by1 = context.subject_bbox()
+        parts.append(
+            f'<rect x="{_fmt(bx0)}" y="{_fmt(by0)}" width="{_fmt(max(1, bx1 - bx0))}" '
+            f'height="{_fmt(max(1, by1 - by0))}" fill="none" stroke="{ACCENT}" '
+            f'stroke-opacity="0.85" stroke-width="2" stroke-dasharray="6 4"/>'
+        )
+        # Light direction arrow in the top-left / top-right corner
+        light = context.meta.get("light") or {"azimuth_deg": 315.0}
+        import math
+
+        az = math.radians(float(light.get("azimuth_deg", 315.0)))
+        cx = width * 0.12
+        cy = height * 0.10
+        r = min(width, height) * 0.045
+        # Arrow points in the direction light travels (from source toward subject)
+        x1 = cx - math.cos(az) * r
+        y1 = cy - math.sin(az) * r
+        x2 = cx + math.cos(az) * r
+        y2 = cy + math.sin(az) * r
+        head = r * 0.42
+        a1 = az + math.radians(150)
+        a2 = az - math.radians(150)
+        parts.append(
+            f'<circle cx="{_fmt(x1)}" cy="{_fmt(y1)}" r="{_fmt(r * 0.28)}" fill="#facc15" stroke="#111" stroke-width="1.2"/>'
+        )
+        parts.append(
+            f'<line x1="{_fmt(x1)}" y1="{_fmt(y1)}" x2="{_fmt(x2)}" y2="{_fmt(y2)}" '
+            f'stroke="#111" stroke-width="2.2" stroke-linecap="round"/>'
+        )
+        parts.append(
+            f'<polyline points="{_fmt(x2 + math.cos(a1) * head)},{_fmt(y2 + math.sin(a1) * head)} '
+            f'{_fmt(x2)},{_fmt(y2)} {_fmt(x2 + math.cos(a2) * head)},{_fmt(y2 + math.sin(a2) * head)}" '
+            f'fill="none" stroke="#111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
         parts.append(
             f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" fill="none" '
             f'stroke="#0c0a09" stroke-opacity="0.22" stroke-width="1"/>'
@@ -128,15 +163,21 @@ def build_svg(context: Context, step: Step, *, highlight: bool = True) -> str:
             continue
         is_new = highlight and stroke_id in step.new_stroke_ids
         is_pencil = context.style == "pencil"
+        is_construction = stroke.kind in ("guide", "primitive", "landmark")
         if is_new:
             color, opacity, factor = accent, (0.88 if is_pencil else 1.0), (1.08 if is_pencil else 1.25)
+        elif is_construction and step.kind in ("lineart", "tone", "colour"):
+            # Keep construction strokes lightly visible as H/HB underdrawing (never deleted).
+            color = faded_color
+            opacity = min(0.28, stroke.opacity * 0.65)
+            factor = 0.78
         elif is_ink:
             color = old_color
-            opacity = 0.80 if is_pencil else 1.0
+            opacity = (0.80 if is_pencil else 1.0) * min(1.0, stroke.opacity if is_construction else 1.0)
             factor = 0.90 if is_pencil else 1.22
         else:
             color = faded_color
-            opacity = 0.58 if is_pencil else 0.52
+            opacity = (0.58 if is_pencil else 0.52) * (0.85 if is_construction else 1.0)
             factor = 0.88 if is_pencil else 1.05
         d = _stroke_path(stroke)
         if not d:

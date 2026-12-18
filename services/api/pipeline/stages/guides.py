@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 from ..anatomy import AnimalPlan, PersonPlan, PlacePlan, plan
 from ..context import Context, Point, Stroke
-from ..imageops import estimate_line_width
+from ..imageops import estimate_line_width, simplify_points
 from ..primitives import fit_best_primitive
 
 
@@ -189,26 +190,58 @@ def _animal_guides(
 def _place_guides(
     context: Context, place: PlacePlan, width: float
 ) -> dict[str, list[Stroke]]:
+    h, w = float(context.height), float(context.width)
     horizon = [
-        _line((0.0, place.horizon_y), (float(context.width), place.horizon_y), width * 1.0, "horizon")
+        _line((0.0, place.horizon_y), (w, place.horizon_y), width * 1.0, "horizon")
     ]
     axis = [
         _line(
-            (place.vanishing[0], place.horizon_y),
-            (place.vanishing[0], float(context.height)),
+            (w * 0.5, place.horizon_y * 0.2),
+            (w * 0.5, h),
             width * 0.6,
             "axis",
         )
     ]
-    # The mountain ridge is the landscape's line of action. Drawing it first
-    # and then blocking the mass over it is how a landscape is usually built.
-    gesture = [_open(place.skyline, width * 1.15, "gesture")]
+
+    perspective: list[Stroke] = []
+    if place.perspective_kind != "organic" and place.vanishing_points:
+        # Draw converging perspective guide rays from each VP to frame edges
+        for vp in place.vanishing_points:
+            vx = max(-w * 2.0, min(w * 3.0, vp[0]))
+            vy = place.horizon_y
+            for target_x, target_y in (
+                (0.0, 0.0),
+                (w, 0.0),
+                (0.0, h),
+                (w, h),
+            ):
+                perspective.append(_line((vx, vy), (target_x, target_y), width * 0.55, "perspective"))
+
+    # Step 3 gesture: a simplified ridge sweep (<= 10 vertices) for organic scenes,
+    # or the main diagonal/perspective sweep for architectural scenes.
+    if place.perspective_kind != "organic" and place.vanishing_points:
+        vp = place.vanishing_points[0]
+        gesture = [_line((0.0, h * 0.15), (w, h * 0.85), width * 1.05, "gesture")]
+        if len(place.vanishing_points) == 1:
+            gesture = [
+                _line((0.0, 0.0), vp, width * 1.0, "gesture"),
+                _line((w, h), vp, width * 1.0, "gesture"),
+            ]
+    else:
+        arr = np.asarray(place.skyline, dtype=np.float32).reshape(-1, 1, 2)
+        if len(arr) > 8:
+            approx = cv2.approxPolyDP(arr, max(6.0, context.width * 0.025), False)
+            simple_ridge = [(float(x), float(y)) for x, y in approx.reshape(-1, 2)]
+        else:
+            simple_ridge = list(place.skyline)
+        gesture = [_open(simple_ridge, width * 1.15, "gesture")]
+
     return {
         "axis": axis,
         "divisions": [],
         "gesture": gesture,
         "horizon": horizon,
-        "perspective": [],
+        "perspective": perspective,
     }
 
 

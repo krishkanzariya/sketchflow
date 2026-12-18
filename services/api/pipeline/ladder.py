@@ -12,7 +12,7 @@ from .stages.colour import build_colour
 from .stages.guides import build_guides
 from .stages.lineart import build_lineart
 from .stages.masses import build_masses, build_structure
-from .stages.tone import build_tone
+from .stages.tone import build_hatching, build_tone
 
 Progress = Callable[[str, int], None]
 
@@ -71,6 +71,11 @@ def _collect(context: Context, progress: Progress | None) -> Artwork:
     if progress:
         progress("tone", 68)
     tone = build_tone(context)
+    hatching, accents = build_hatching(context)
+    context.add_strokes(hatching, "th")
+    context.add_strokes(accents, "ac")
+    groups["hatching"] = hatching
+    groups["accents"] = accents
 
     if progress:
         progress("colour", 78)
@@ -135,11 +140,11 @@ def build_ladder(context: Context, progress: Progress | None = None) -> Context:
             )
         )
         specs.append(("lineart", g("contour") + line_ids, [], "lineart", False, False))
-        specs.append(("tone", [], tone_all, "tone", False, False))
+        specs.append(("tone", g("hatching"), tone_all, "tone", False, False))
         if has_colour:
-            specs.append(("final_colour", [], colour_fills, "colour", True, False))
+            specs.append(("final_colour", g("accents"), colour_fills, "colour", True, False))
         else:
-            specs.append(("final_ink", [], [], "lineart", True, False))
+            specs.append(("final_ink", g("accents"), [], "lineart", True, False))
 
     elif count == 10:
         specs.append(reference)
@@ -159,11 +164,11 @@ def build_ladder(context: Context, progress: Progress | None = None) -> Context:
         specs.append(("landmarks", g("landmarks"), [], "construction", False, False))
         specs.append(("contour", g("contour"), [], "construction", False, False))
         specs.append(("lineart", line_ids, [], "lineart", False, False))
-        specs.append(("tone", [], tone_all, "tone", False, False))
+        specs.append(("tone", g("hatching"), tone_all, "tone", False, False))
         if has_colour:
-            specs.append(("final_colour", [], colour_fills, "colour", True, False))
+            specs.append(("final_colour", g("accents"), colour_fills, "colour", True, False))
         else:
-            specs.append(("final_ink", [], [], "lineart", True, False))
+            specs.append(("final_ink", g("accents"), [], "lineart", True, False))
 
     else:  # 14
         specs.append(reference)
@@ -178,37 +183,66 @@ def build_ladder(context: Context, progress: Progress | None = None) -> Context:
         specs.append(("lineart_detail", line_detail, [], "lineart", False, False))
         specs.append(("tone_large", [], tone_large, "tone", False, False))
         if has_colour:
-            specs.append(("tone", [], tone_all, "tone", False, False))
+            specs.append(("tone", g("hatching"), tone_all, "tone", False, False))
             specs.append(("colour", [], colour_fills, "colour", False, False))
-            specs.append(("final_colour", [], colour_fills, "colour", True, False))
+            specs.append(("final_colour", g("accents"), colour_fills, "colour", True, False))
         else:
-            specs.append(("tone_mid", [], tone_mid, "tone", False, False))
+            specs.append(("tone_mid", g("hatching"), tone_mid, "tone", False, False))
             specs.append(("tone_detail", [], tone_all, "tone", False, False))
-            specs.append(("final_ink", [], [], "lineart", True, False))
+            specs.append(("final_ink", g("accents"), [], "lineart", True, False))
 
     stroke_map = context.stroke_map()
+    kind_by_group = {
+        "bbox": ("guide", 0.35),
+        "axis": ("guide", 0.35),
+        "divisions": ("guide", 0.35),
+        "horizon": ("guide", 0.40),
+        "perspective": ("guide", 0.35),
+        "gesture": ("guide", 0.45),
+        "primary": ("primitive", 0.42),
+        "secondary": ("primitive", 0.42),
+        "landmarks": ("landmark", 0.50),
+        "contour": ("line", 0.85),
+        "lineart": ("line", 0.95),
+        "hatching": ("tone", 0.50),
+        "accents": ("accent", 0.82),
+    }
+
     cumulative: list[str] = []
-    line_selected: list[str] = []
-    # The refined contour and, for places, the horizon are part of the final
-    # line work once construction is erased.
-    line_selected.extend(
-        stroke.id for stroke in context.strokes if stroke.group in ("contour", "horizon")
-    )
+    cumulative_fills: list[Fill] = []
     steps: list[Step] = []
     for index, (stage, new_ids, fills, kind, ink, include_photo) in enumerate(specs, start=1):
-        valid_new = [stroke_id for stroke_id in new_ids if stroke_id in stroke_map]
-        for stroke_id in valid_new:
+        valid_new: list[str] = []
+        for stroke_id in new_ids:
+            stroke = stroke_map.get(stroke_id)
+            if stroke is None:
+                continue
             if stroke_id not in cumulative:
+                valid_new.append(stroke_id)
                 cumulative.append(stroke_id)
-            if stroke_id in set(line_ids) and stroke_id not in line_selected:
-                line_selected.append(stroke_id)
-        title, instruction, phase = describe(stage, context.subject_type)
-        # Once line art starts, construction guides are "erased": the clean line
-        # sketch, tone and colour steps show only the drawing itself.
-        if kind in ("lineart", "tone", "colour"):
-            visible = list(line_selected)
+                stroke.step = index
+                s_kind, s_opacity = kind_by_group.get(stroke.group, ("line", 0.9))
+                stroke.kind = s_kind  # type: ignore[assignment]
+                stroke.opacity = s_opacity
+
+        if fills:
+            for f in fills:
+                f.step = index
+            # Keep cumulative fills when stepping within tone or from tone -> final_ink,
+            # and layer colour fills on top of tone when colour is introduced.
+            if stage in ("final_ink", "tone", "tone_mid", "tone_detail"):
+                for f in fills:
+                    if f not in cumulative_fills:
+                        cumulative_fills.append(f)
+                step_fills = list(cumulative_fills)
+            else:
+                step_fills = list(fills)
+        elif stage == "final_ink":
+            step_fills = list(cumulative_fills)
         else:
-            visible = list(cumulative)
+            step_fills = []
+
+        title, instruction, phase = describe(stage, context.subject_type)
         steps.append(
             Step(
                 index=index,
@@ -217,9 +251,9 @@ def build_ladder(context: Context, progress: Progress | None = None) -> Context:
                 title=title,
                 instruction=instruction,
                 kind=kind,  # type: ignore[arg-type]
-                stroke_ids=visible,
+                stroke_ids=list(cumulative),
                 new_stroke_ids=valid_new,
-                fills=list(fills),
+                fills=step_fills,
                 include_photo=include_photo,
                 ink=ink,
             )
