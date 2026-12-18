@@ -1,0 +1,15 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+numpy==2.2.1
+opencv-python-headless==4.10.0.84
+pillow==11.1.0
+scikit-image==0.25.0
+scikit-learn==1.6.0
+scipy==1.15.0
+cairosvg==2.7.1
+pypdf==5.1.0
+pytest==8.3.4
+httpx==0.28.1
+mediapipe==1.4.0
+ultralytics==8.4.246
