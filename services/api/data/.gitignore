@@ -1,0 +1,4 @@
+# Sketches are stored under this directory by default.
+# Everything here is treated as disposable and deleted after 24 hours.
+*
+!.gitignore

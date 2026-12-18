@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data (project folders, renders, exports)
+services/api/data/*
+!services/api/data/.gitignore
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+.vite/
+
+# Environment and local configuration
+.env
+.env.*
+!.env.example
+
+# Test / tooling output
+coverage/
+playwright-report/
+test-results/
+
+# Personal college documents (must not be committed)
+index.pdf
+detail.pdf
+
+# Model weights
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.task
+services/api/models/
+
+# Generated step images outside data/
+step_*.png
+step_*.svg
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
